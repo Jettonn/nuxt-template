@@ -48,12 +48,14 @@ App at <http://localhost:3000>, local DB at <http://127.0.0.1:8080>.
 | `pnpm typecheck`                                | `nuxi typecheck`                           |
 | `pnpm db:generate` / `db:migrate` / `db:studio` | Drizzle Kit                                |
 
-## Auth (Google via Better Auth)
+## Auth (email OTP + Google via Better Auth)
 
-The auth flow is wired end-to-end:
+The auth flow is wired end-to-end. Email OTP is the primary sign-in path (enter your email, get a 6-digit code via [Resend](https://resend.com/)); Google OAuth is the alternative.
 
 - Schema: `user`, `session`, `account`, `verification` tables ([`app/lib/db/schema/auth.ts`](app/lib/db/schema/auth.ts))
 - Server handler: [`server/api/auth/[...all].ts`](server/api/auth/%5B...all%5D.ts)
+- OTP send endpoint: [`server/api/otp/send.post.ts`](server/api/otp/send.post.ts) — see note below
+- OTP email sender: [`app/lib/otp-email.ts`](app/lib/otp-email.ts)
 - Server middleware: [`server/middleware/auth.ts`](server/middleware/auth.ts) — guards `/app/*`, attaches user to `event.context`
 - Server util: [`server/utils/auth.ts`](server/utils/auth.ts) — `defineAuthenticatedEventHandler` for protected API routes
 - Client store: [`app/stores/auth.ts`](app/stores/auth.ts)
@@ -63,14 +65,24 @@ The auth flow is wired end-to-end:
 
 ### Setup steps
 
-1. **Google Cloud Console → APIs & Services → Credentials** → create OAuth 2.0 Client ID (Web application)
+1. **Resend** ([resend.com](https://resend.com/)) → create an API key, then **add and verify a domain** at [resend.com/domains](https://resend.com/domains). `RESEND_FROM_EMAIL` must use that verified domain (e.g. `App <noreply@your-domain.com>`) — Resend rejects sends from unverified domains, and the sign-in code never arrives. Without a verified domain you can only use the sandbox sender `onboarding@resend.dev`, which delivers solely to your own Resend account email.
+2. **Google Cloud Console → APIs & Services → Credentials** → create OAuth 2.0 Client ID (Web application)
    - Authorized JavaScript origins: `http://localhost:3000`
    - Authorized redirect URIs: `http://localhost:3000/api/auth/callback/google`
-2. **Generate a session secret:** `openssl rand -base64 32`
-3. **Fill `.env`** with the values from above plus your Turso credentials (or use `file:local.db` for the simplest local dev).
-4. **Restart `pnpm dev`.**
+3. **Generate a session secret:** `openssl rand -base64 32`
+4. **Fill `.env`** with the values from above plus your Turso credentials (or use `file:local.db` for the simplest local dev).
+5. **Restart `pnpm dev`** (`.env` is read at process start).
 
-For production, repeat step 1 with your real domain and put the env vars in your hosting platform's secrets. `BETTER_AUTH_URL` must exactly match the origin registered in Google Console.
+### Deploying (e.g. Vercel)
+
+Set every `.env` var in your host's environment — the env schema is validated at **build time** (`nuxt.config.ts` imports `app/lib/env.ts`), so a missing var fails the build, not just runtime. Two things differ from local:
+
+- `BETTER_AUTH_URL` must be the deployed origin (`https://your-app.com`), and must match the origin registered in Google Console.
+- ⚠️ Host env vars are baked in at build — **after changing one, you must redeploy**; editing it does nothing to the running deployment.
+
+### Why OTP sends bypass better-auth's endpoint
+
+better-auth's `/email-otp/send-verification-otp` treats email delivery as a background task: if Resend fails (unverified domain, quota, outage), the error is only logged and the client still gets `{ success: true }` — the UI then claims "we sent a code" that never arrives. [`server/api/otp/send.post.ts`](server/api/otp/send.post.ts) instead generates the OTP through better-auth's server-only `auth.api.createVerificationOTP` (stored under the same identifier the standard `signIn.emailOtp` verifies against), awaits the Resend delivery, and returns a real error when sending fails. Verification still goes through better-auth unchanged. The cooldown there is in-memory (per-instance) — back it with a shared store + IP keying for production-grade limiting.
 
 ## Icons
 
